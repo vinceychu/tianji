@@ -1,0 +1,39 @@
+[package]
+name = "tianji-trainer"
+version = "0.1.0"
+edition = "2024"
+description = "NNUE trainer for Tianji (bullet), TJNN export and a scalar reference evaluator"
+license = "MIT"
+publish = false
+
+# Own workspace: excluded from the root workspace on purpose (the engine stays zero-dependency).
+[workspace]
+
+[features]
+default = ["cpu"]
+# bullet CPU backend (used for tests / tiny runs). Mutually exclusive with `cuda`.
+cpu = ["bullet_lib/cpu"]
+# bullet CUDA backend (cudarc 0.17.3, NVRTC + dynamic loading). Build with `--no-default-features --features cuda`.
+cuda = ["bullet_lib/cuda"]
+
+[dependencies]
+# Pinned: feab644 is the last bullet revision that still has a CPU backend (removed by #488, 2026-04-14),
+# and its CUDA backend works with CUDA 13.x through cudarc (see .cargo/config.toml).
+bullet_lib = { git = "https://github.com/jw1912/bullet", rev = "feab6443fc523c9d349427bca2d5bb3c04369420", default-features = false }
+bulletformat = "=1.8.0"
+flate2 = "1"
+
+[dev-dependencies]
+# The engine itself (zero-dependency crate), used read-only to check its inference against ours.
+tianji = { path = "../engine" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+
+[profile.test]
+opt-level = 3
+
+[profile.dev]
+opt-level = 3

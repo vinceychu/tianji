@@ -1,0 +1,4 @@
+[env]
+# cudarc 0.17.3 only knows CUDA <= 13.0; CUDA 13.x is ABI compatible within the major version
+# (driver API + NVRTC, dynamically loaded), so build against the 13.0 bindings on 13.0 and 13.3 alike.
+CUDARC_CUDA_VERSION = { value = "13000", force = false }
