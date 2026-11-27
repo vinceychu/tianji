@@ -57,3 +57,30 @@ fn incremental_hash() {
         check_hash(&Board::from_fen(fen).unwrap(), 3);
     }
 }
+
+#[test]
+fn is_legal_matches_movegen() {
+    tianji::init();
+    use tianji::types::*;
+    let mut rng = Rng(5);
+    for (fen, _) in CASES {
+        let mut b = Board::from_fen(fen).unwrap();
+        for _ in 0..300 {
+            let legal = b.legal_moves();
+            if legal.len == 0 {
+                break;
+            }
+            // every legal move passes; random encodings agree with movegen
+            for &m in legal.as_slice() {
+                assert!(b.is_legal(m), "{} {}", b.to_fen(), m.to_uci());
+            }
+            for _ in 0..200 {
+                let m = Move((rng.next() & 0xFFFF) as u16);
+                assert_eq!(b.is_legal(m), legal.contains(m), "{} {:?} {}", b.to_fen(), m, m.to_uci());
+            }
+            // moves from a sibling position
+            let m = legal.moves[rng.below(legal.len as u64) as usize];
+            b = b.make_move(m);
+        }
+    }
+}

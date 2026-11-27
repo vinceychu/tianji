@@ -583,23 +583,79 @@ impl Board {
         if m.is_null() {
             return false;
         }
-        let p = self.piece_at(m.from());
-        if p == NO_PIECE || piece_color(p) != self.stm {
+        let us = self.stm;
+        let from = m.from();
+        let to = m.to();
+        let p = self.piece_at(from);
+        if p == NO_PIECE || piece_color(p) != us {
             return false;
         }
-        // Quick filter on capture flag consistency.
-        let tgt = self.piece_at(m.to());
-        if m.is_ep() {
-            if m.to() != self.ep {
+        let pt = piece_type(p);
+        if m.flags() == 6 || m.flags() == 7 {
+            return false;
+        }
+        if m.is_castle() || m.is_ep() {
+            if (m.is_castle() && pt != KING) || (m.is_ep() && (pt != PAWN || to != self.ep)) {
                 return false;
             }
-        } else if m.is_capture() != (tgt != NO_PIECE) {
+            let mut l = MoveList::new();
+            self.gen(&mut l, if m.is_ep() { Gen::Noisy } else { Gen::Quiet });
+            return l.contains(m);
+        }
+        let occ = self.occ();
+        let tgt = self.piece_at(to);
+        if tgt != NO_PIECE && (piece_color(tgt) == us || piece_type(tgt) == KING) {
             return false;
         }
-        let mut l = MoveList::new();
-        let mode = if m.is_noisy() { Gen::Noisy } else { Gen::Quiet };
-        self.gen(&mut l, mode);
-        l.contains(m)
+        if m.is_capture() != (tgt != NO_PIECE) {
+            return false;
+        }
+        let promo_rank = if us == WHITE { RANK_8 } else { RANK_1 };
+        if pt == PAWN {
+            if (bb(to) & promo_rank != 0) != m.is_promo() {
+                return false;
+            }
+            let up: i8 = if us == WHITE { 8 } else { -8 };
+            let f = m.flags();
+            let ok = if m.is_capture() {
+                pawn_attacks(us, from) & bb(to) != 0
+            } else if f == DOUBLE_PUSH {
+                let start = if us == WHITE { RANK_2 } else { RANK_7 };
+                bb(from) & start != 0
+                    && to as i8 == from as i8 + 2 * up
+                    && occ & (bb(to) | bb((from as i8 + up) as u8)) == 0
+            } else {
+                to as i8 == from as i8 + up && occ & bb(to) == 0
+            };
+            if !ok {
+                return false;
+            }
+        } else {
+            if m.is_promo() || m.flags() == DOUBLE_PUSH {
+                return false;
+            }
+            if attacks(pt, from, occ) & bb(to) == 0 {
+                return false;
+            }
+        }
+        // Legality.
+        let ksq = self.king_sq(us);
+        if pt == KING {
+            return !self.sq_attacked(to, us ^ 1, occ ^ bb(from));
+        }
+        if self.checkers != 0 {
+            if self.checkers.count_ones() > 1 {
+                return false;
+            }
+            let mask = between(ksq, lsb(self.checkers)) | self.checkers;
+            if mask & bb(to) == 0 {
+                return false;
+            }
+        }
+        if self.pinned & bb(from) != 0 && line(ksq, from) & bb(to) == 0 {
+            return false;
+        }
+        true
     }
 
     pub fn parse_uci_move(&self, s: &str) -> Option<Move> {
