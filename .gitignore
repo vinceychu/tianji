@@ -1,0 +1,5 @@
+target/
+*.gz
+data/
+/trainer/target/
+/trainer/checkpoints/

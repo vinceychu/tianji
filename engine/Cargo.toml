@@ -1,0 +1,12 @@
+[package]
+name = "tianji"
+version = "0.1.0"
+edition = "2021"
+description = "Tianji chess engine"
+license = "MIT"
+
+[dependencies]
+
+[[bin]]
+name = "tianji"
+path = "src/main.rs"
