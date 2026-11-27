@@ -1278,7 +1278,7 @@ impl Worker {
             // Penalise the opponent's previous quiet move that led to an early cutoff.
         }
 
-        if root {
+        if root && !best_move.is_null() {
             self.best_move = best_move;
         }
         if excluded.is_null() {
