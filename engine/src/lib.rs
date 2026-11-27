@@ -15,5 +15,11 @@ pub fn init() {
     attacks::init();
     zobrist::init();
     search::init_lmr();
-    let _ = nnue::load_embedded();
+    match std::env::var("TIANJI_EVALFILE") {
+        Ok(path) if path == "classical" => nnue::clear_network(),
+        Ok(path) => nnue::load_file(&path).unwrap_or_else(|e| panic!("TIANJI_EVALFILE {}: {}", path, e)),
+        Err(_) => {
+            let _ = nnue::load_embedded();
+        }
+    }
 }
