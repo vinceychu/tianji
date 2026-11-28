@@ -267,6 +267,28 @@ fn screlu_dot(us: &[Blk], them: &[Blk], w: &[Blk], qa: i16) -> i32 {
         let s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0b10_11_00_01));
         return _mm_cvtsi128_si32(s);
     }
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        use std::arch::aarch64::*;
+        let zero = vdupq_n_s16(0);
+        let max = vdupq_n_s16(qa);
+        let mut s0 = vdupq_n_s32(0);
+        let mut s1 = vdupq_n_s32(0);
+        let n = us.len();
+        for (half, acc) in [us, them].iter().enumerate() {
+            for i in 0..n {
+                let ap = acc[i].0.as_ptr();
+                let wp = w[half * n + i].0.as_ptr();
+                for k in 0..LANES / 8 {
+                    let v = vminq_s16(vmaxq_s16(vld1q_s16(ap.add(8 * k)), zero), max);
+                    let vw = vmulq_s16(v, vld1q_s16(wp.add(8 * k)));
+                    s0 = vmlal_s16(s0, vget_low_s16(vw), vget_low_s16(v));
+                    s1 = vmlal_high_s16(s1, vw, v);
+                }
+            }
+        }
+        return vaddvq_s32(vaddq_s32(s0, s1));
+    }
     #[allow(unreachable_code)]
     {
         let n = us.len();
@@ -440,40 +462,39 @@ impl AccStack {
                 let mut add = now & !was;
                 let mut sub = was & !now;
                 while add != 0 {
-                    let s = pop_lsb(&mut add);
-                    adds[na] = net.feature(persp, key, piece, s);
+                    adds[na] = net.feature(persp, key, piece, pop_lsb(&mut add));
                     na += 1;
-                    if na == 32 {
-                        for &f in &adds[..na] {
-                            add_row(&mut ce.acc, net.row(f));
-                        }
-                        na = 0;
-                    }
                 }
                 while sub != 0 {
-                    let s = pop_lsb(&mut sub);
-                    subs[ns] = net.feature(persp, key, piece, s);
+                    subs[ns] = net.feature(persp, key, piece, pop_lsb(&mut sub));
                     ns += 1;
-                    if ns == 32 {
-                        for &f in &subs[..ns] {
-                            sub_row(&mut ce.acc, net.row(f));
-                        }
-                        ns = 0;
-                    }
                 }
             }
         }
-        for &f in &adds[..na] {
-            add_row(&mut ce.acc, net.row(f));
-        }
-        for &f in &subs[..ns] {
-            sub_row(&mut ce.acc, net.row(f));
-        }
         ce.pieces = b.pieces;
         ce.colors = b.colors;
-        let e = &mut self.entries[idx];
-        e.acc[persp].copy_from_slice(&ce.acc);
-        e.computed[persp] = true;
+        let out = &mut self.entries[idx].acc[persp];
+        // One pass over the accumulator: apply every change in registers, write cache and entry.
+        let adds = &adds[..na];
+        let subs = &subs[..ns];
+        for i in 0..net.nb {
+            let mut v = ce.acc[i];
+            for &f in adds {
+                let r = unsafe { net.ft_w.get_unchecked(f * net.nb + i) };
+                for j in 0..LANES {
+                    v.0[j] = v.0[j].wrapping_add(r.0[j]);
+                }
+            }
+            for &f in subs {
+                let r = unsafe { net.ft_w.get_unchecked(f * net.nb + i) };
+                for j in 0..LANES {
+                    v.0[j] = v.0[j].wrapping_sub(r.0[j]);
+                }
+            }
+            ce.acc[i] = v;
+            out[i] = v;
+        }
+        self.entries[idx].computed[persp] = true;
     }
 
     fn materialise(&mut self, net: &Network, b: &Board, persp: usize) {

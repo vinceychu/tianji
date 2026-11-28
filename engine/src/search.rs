@@ -764,7 +764,7 @@ impl Worker {
             }
         }
         let futility = stand + p().qs_futility;
-        let thr = if in_check { 0 } else { threats(b) };
+        let thr = 0;
         let mut picker = Picker::new(tt_move, Move::NULL, true);
         let mut best = stand;
         let mut best_move = Move::NULL;
@@ -1032,7 +1032,7 @@ impl Worker {
             && beta.abs() < MATE_BOUND
             && !(tt_score != NO_SCORE && tt_depth >= depth - 3 && tt_score < pc_beta)
         {
-            let thr = threats(b);
+            let thr = 0;
             let mut picker = Picker::new(if tt_move.is_noisy() { tt_move } else { Move::NULL }, Move::NULL, true);
             loop {
                 let m = picker.next(self, b, ply, thr);
