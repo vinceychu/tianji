@@ -25,6 +25,7 @@ def read_params(engine):
         if name in builtin:
             continue
         params[name] = {"value": float(d), "min": lo, "max": hi, "c": max((hi - lo) / 20.0, 0.5)}
+        # c is c_end; c_k = c_end * (iters / (k+1))^gamma is applied in the loop
     return params
 
 
@@ -78,14 +79,15 @@ def main():
         k = st["k"]
         plus, minus, delta, ck = {}, {}, {}, {}
         for name, p in st["params"].items():
-            c_k = p["c"] / (k + 1) ** gamma
+            c_k = p["c"] * (args.iters / (k + 1)) ** gamma
             dlt = random.choice([-1, 1])
             plus[name] = min(p["max"], max(p["min"], p["value"] + c_k * dlt))
             minus[name] = min(p["max"], max(p["min"], p["value"] - c_k * dlt))
             delta[name], ck[name] = dlt, c_k
         w, l, d = play(args.engine, plus, minus, args.pairs, args.conc, args.tc)
         for name, p in st["params"].items():
-            a = args.R * p["c"] ** 2
+            # OpenBench convention: c and R are the values at the END of the run.
+            a = args.R * p["c"] ** 2 * (A + args.iters) ** alpha
             a_k = a / (k + 1 + A) ** alpha
             r_k = a_k / ck[name] ** 2
             p["value"] = min(p["max"], max(p["min"], p["value"] + r_k * ck[name] * (w - l) * delta[name]))
