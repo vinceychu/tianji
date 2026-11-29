@@ -178,6 +178,13 @@ fn sub_row(dst: &mut [Blk], w: &[Blk]) {
 /// dst = src + Σadds - Σsubs in one pass (fused, the common move case).
 #[inline(always)]
 fn apply(dst: &mut [Blk], src: &[Blk], net: &Network, adds: &[usize], subs: &[usize]) {
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        if adds.len() <= 2 && subs.len() <= 2 && !adds.is_empty() {
+            neon_apply(dst, src, net, adds, subs);
+            return;
+        }
+    }
     match (adds.len(), subs.len()) {
         (1, 1) => {
             let (a, s) = (net.row(adds[0]), net.row(subs[0]));
@@ -218,6 +225,92 @@ fn apply(dst: &mut [Blk], src: &[Blk], net: &Network, adds: &[usize], subs: &[us
                 sub_row(dst, net.row(f));
             }
         }
+    }
+}
+
+/// NEON refresh: cache += adds - subs (any count), then out = cache, one pass.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn neon_refresh(cache: &mut [Blk], out: &mut [Blk], net: &Network, adds: &[usize], subs: &[usize]) {
+    use std::arch::aarch64::*;
+    let n = net.nb;
+    let c = cache.as_mut_ptr() as *mut i16;
+    let d = out.as_mut_ptr() as *mut i16;
+    let w = net.ft_w.as_ptr() as *const i16;
+    for i in 0..n {
+        let o = i * LANES;
+        let mut v0 = vld1q_s16(c.add(o));
+        let mut v1 = vld1q_s16(c.add(o + 8));
+        let mut v2 = vld1q_s16(c.add(o + 16));
+        let mut v3 = vld1q_s16(c.add(o + 24));
+        for &f in adds {
+            let p = w.add(f * n * LANES + o);
+            v0 = vaddq_s16(v0, vld1q_s16(p));
+            v1 = vaddq_s16(v1, vld1q_s16(p.add(8)));
+            v2 = vaddq_s16(v2, vld1q_s16(p.add(16)));
+            v3 = vaddq_s16(v3, vld1q_s16(p.add(24)));
+        }
+        for &f in subs {
+            let p = w.add(f * n * LANES + o);
+            v0 = vsubq_s16(v0, vld1q_s16(p));
+            v1 = vsubq_s16(v1, vld1q_s16(p.add(8)));
+            v2 = vsubq_s16(v2, vld1q_s16(p.add(16)));
+            v3 = vsubq_s16(v3, vld1q_s16(p.add(24)));
+        }
+        vst1q_s16(c.add(o), v0);
+        vst1q_s16(c.add(o + 8), v1);
+        vst1q_s16(c.add(o + 16), v2);
+        vst1q_s16(c.add(o + 24), v3);
+        vst1q_s16(d.add(o), v0);
+        vst1q_s16(d.add(o + 8), v1);
+        vst1q_s16(d.add(o + 16), v2);
+        vst1q_s16(d.add(o + 24), v3);
+    }
+}
+
+/// NEON fused accumulator update: dst = src + adds - subs, 32 lanes (4 q-registers) per step.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn neon_apply(dst: &mut [Blk], src: &[Blk], net: &Network, adds: &[usize], subs: &[usize]) {
+    use std::arch::aarch64::*;
+    let n = net.nb;
+    debug_assert!(dst.len() == n && src.len() == n);
+    let d = dst.as_mut_ptr() as *mut i16;
+    let s = src.as_ptr() as *const i16;
+    let row = |f: usize| net.ft_w.as_ptr().add(f * n) as *const i16;
+    let a0 = row(adds[0]);
+    let a1 = if adds.len() > 1 { row(adds[1]) } else { std::ptr::null() };
+    let s0 = if !subs.is_empty() { row(subs[0]) } else { std::ptr::null() };
+    let s1 = if subs.len() > 1 { row(subs[1]) } else { std::ptr::null() };
+    let (na, ns) = (adds.len(), subs.len());
+    for i in 0..n {
+        let o = i * LANES;
+        let mut v0 = vld1q_s16(s.add(o));
+        let mut v1 = vld1q_s16(s.add(o + 8));
+        let mut v2 = vld1q_s16(s.add(o + 16));
+        let mut v3 = vld1q_s16(s.add(o + 24));
+        macro_rules! acc {
+            ($p:expr, $op:ident) => {
+                v0 = $op(v0, vld1q_s16($p.add(o)));
+                v1 = $op(v1, vld1q_s16($p.add(o + 8)));
+                v2 = $op(v2, vld1q_s16($p.add(o + 16)));
+                v3 = $op(v3, vld1q_s16($p.add(o + 24)));
+            };
+        }
+        acc!(a0, vaddq_s16);
+        if na > 1 {
+            acc!(a1, vaddq_s16);
+        }
+        if ns > 0 {
+            acc!(s0, vsubq_s16);
+        }
+        if ns > 1 {
+            acc!(s1, vsubq_s16);
+        }
+        vst1q_s16(d.add(o), v0);
+        vst1q_s16(d.add(o + 8), v1);
+        vst1q_s16(d.add(o + 16), v2);
+        vst1q_s16(d.add(o + 24), v3);
     }
 }
 
@@ -477,6 +570,13 @@ impl AccStack {
         // One pass over the accumulator: apply every change in registers, write cache and entry.
         let adds = &adds[..na];
         let subs = &subs[..ns];
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            neon_refresh(&mut ce.acc, out, net, adds, subs);
+            self.entries[idx].computed[persp] = true;
+            return;
+        }
+        #[allow(unreachable_code)]
         for i in 0..net.nb {
             let mut v = ce.acc[i];
             for &f in adds {
